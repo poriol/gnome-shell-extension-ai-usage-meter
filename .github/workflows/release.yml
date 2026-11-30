@@ -22,8 +22,9 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          mkdir -p build
-          cp -r extension.js usage.js prefs.js stylesheet.css icons schemas LICENSE build/
+          mkdir -p build/icons
+          cp -r extension.js codexbar.js usage.js prefs.js stylesheet.css schemas LICENSE build/
+          cp icons/{logo,claude-symbolic,codex-symbolic,antigravity-symbolic}.svg build/icons/
           # Stamp the tag into metadata.json so GNOME shows which release is installed.
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             jq --arg v "$VERSION" '. + {"version-name": $v}' metadata.json > build/metadata.json

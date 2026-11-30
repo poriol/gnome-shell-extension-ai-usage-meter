@@ -2,23 +2,18 @@ import {describe, it} from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-    DANGER_COLOR,
-    bestSpend,
     durationText,
     exhaustedWindow,
-    fixFor,
     isSession,
     isWeekly,
     panelWindow,
     parseReport,
     resetText,
-    spendOf,
     usageColor,
     windowsOf,
 } from '../usage.js';
 
 const NOW = Date.parse('2026-11-23T21:30:00Z');
-const OPTS = {minLeft: 20, sessionMinutes: 60, weeklyHours: 24};
 
 const CLAUDE_REPORT = {
     provider: 'claude',
@@ -83,8 +78,8 @@ describe('parseReport', () => {
     });
 
     it('surfaces useful stderr when stdout is empty', () => {
-        const stderr = 'CodexBarCLI: /lib64/libcurl.so.4: no version information available\nfatal: crash\n';
-        assert.throws(() => parseReport('', stderr), /fatal: crash/);
+        const stderr = 'CodexBarCLI: /lib64/libcurl.so.4: no version information available\nfatal: crash\n  try again\n';
+        assert.throws(() => parseReport('', stderr), {message: 'fatal: crash\n  try again'});
     });
 
     it('falls back to a clear message when both stdout and stderr are useless', () => {
@@ -97,19 +92,31 @@ describe('parseReport', () => {
             () => parseReport(JSON.stringify([{error: {message: 'Token expired'}}])),
             /Token expired/);
     });
+
+    it('prefers a structured provider error on a failed exit', () => {
+        const stdout = JSON.stringify([{error: {message: 'Token expired\nSign in again'}}]);
+        assert.throws(() => parseReport(stdout, 'generic stderr', 'codexbar exited with status 1'),
+            {message: 'Token expired\nSign in again'});
+    });
+
+    it('rejects valid-looking usage from an unsuccessful process', () => {
+        const stdout = JSON.stringify([CLAUDE_REPORT]);
+        assert.throws(() => parseReport(stdout, '', 'codexbar exited with status 2'),
+            {message: 'codexbar exited with status 2'});
+    });
 });
 
 describe('windowsOf', () => {
-    it('deduplicates Antigravity core/extra twins and preserves pools', () => {
+    it('deduplicates Antigravity core/extra twins', () => {
         const windows = windowsOf(ANTIGRAVITY_REPORT);
         assert.equal(windows.length, 4);
         assert.deepEqual(
-            windows.map(w => [w.label, w.pool, w.minutes]),
+            windows.map(w => [w.label, w.minutes]),
             [
-                ['Gemini 5-hour', 'gemini', 300],
-                ['Claude/GPT 5-hour', '3p', 300],
-                ['Gemini weekly', 'gemini', 10080],
-                ['Claude/GPT weekly', '3p', 10080],
+                ['Gemini 5-hour', 300],
+                ['Claude/GPT 5-hour', 300],
+                ['Gemini weekly', 10080],
+                ['Claude/GPT weekly', 10080],
             ]);
     });
 
@@ -164,7 +171,6 @@ describe('windowsOf', () => {
         };
         const [win] = windowsOf(report);
         assert.equal(win.label, 'Gemini Argon weekly');
-        assert.equal(win.pool, 'gemini-argon-wtu');
     });
 });
 
@@ -186,8 +192,8 @@ describe('panelWindow', () => {
 
     it('falls back to highest window when requested metric is absent', () => {
         const weeklyOnly = [
-            {key: 'a', label: 'Weekly A', pool: null, used: 10, resetsAt: NOW + 1e7, minutes: 10080},
-            {key: 'b', label: 'Weekly B', pool: null, used: 40, resetsAt: NOW + 1e7, minutes: 10080},
+            {key: 'a', label: 'Weekly A', used: 10, resetsAt: NOW + 1e7, minutes: 10080},
+            {key: 'b', label: 'Weekly B', used: 40, resetsAt: NOW + 1e7, minutes: 10080},
         ];
         assert.equal(panelWindow(weeklyOnly, 'session').label, 'Weekly B');
         assert.equal(panelWindow([], 'session'), null);
@@ -204,11 +210,27 @@ describe('exhaustedWindow', () => {
 
     it('prefers finite resetsAt over NaN and picks the latest reset', () => {
         const windows = [
-            {key: 'a', label: 'W1', pool: null, used: 100, resetsAt: NaN, minutes: 10080},
-            {key: 'b', label: 'W2', pool: null, used: 100, resetsAt: NOW + 3600000, minutes: 10080},
-            {key: 'c', label: 'W3', pool: null, used: 100, resetsAt: NOW + 7200000, minutes: 10080},
+            {key: 'a', label: 'W1', used: 100, resetsAt: NaN, minutes: 10080},
+            {key: 'b', label: 'W2', used: 100, resetsAt: NOW + 3600000, minutes: 10080},
+            {key: 'c', label: 'W3', used: 100, resetsAt: NOW + 7200000, minutes: 10080},
         ];
         assert.equal(exhaustedWindow(windows).key, 'c');
+    });
+
+    it('does not lock on full sessions, multiday quotas, or a weekly quota below 100%', () => {
+        const windows = [
+            {key: 'primary', used: 100, minutes: 300},
+            {key: 'secondary', used: 100, minutes: 4320},
+            {key: 'tertiary', used: 99.9, minutes: 10080},
+        ];
+        assert.equal(exhaustedWindow(windows), null);
+    });
+
+    it('requires an explicit weekly label when the duration is missing', () => {
+        const usage = {secondary: {usedPercent: 100}};
+        assert.equal(exhaustedWindow(windowsOf({usage})), null);
+        const windows = windowsOf({usage, rateWindowLabels: {secondary: 'Weekly'}});
+        assert.equal(exhaustedWindow(windows), windows[0]);
     });
 });
 
@@ -224,48 +246,8 @@ describe('durationText and resetText', () => {
     });
 });
 
-describe('spendOf and bestSpend', () => {
-    it('caps session spend by weekly remaining in shared-pool providers', () => {
-        const windows = [
-            {key: 'primary', label: 'Session', pool: null, used: 10, resetsAt: NOW + 30 * 60000, minutes: 300},
-            {key: 'secondary', label: 'Weekly', pool: null, used: 90, resetsAt: NOW + 48 * 3600000, minutes: 10080},
-        ];
-        assert.equal(spendOf(windows[0], windows, OPTS, NOW), null);
-    });
-
-    it('does not cross-cap sibling windows of the same length or different pools', () => {
-        const windows = [
-            {key: 'primary', label: 'Gemini 5-hour', pool: 'gemini', used: 95, resetsAt: NOW + 30 * 60000, minutes: 300},
-            {key: 'secondary', label: 'Claude/GPT 5-hour', pool: '3p', used: 10, resetsAt: NOW + 30 * 60000, minutes: 300},
-            {key: 'g-w', label: 'Gemini weekly', pool: 'gemini', used: 95, resetsAt: NOW + 48 * 3600000, minutes: 10080},
-            {key: '3p-w', label: 'Claude/GPT weekly', pool: '3p', used: 20, resetsAt: NOW + 48 * 3600000, minutes: 10080},
-        ];
-        const spend = spendOf(windows[1], windows, OPTS, NOW);
-        assert.equal(spend.left, 80); // capped by 3p weekly (80% left), NOT gemini (5% left)
-        assert.equal(bestSpend(windows, OPTS, NOW).window.label, 'Claude/GPT 5-hour');
-    });
-
-    it('does not cap same-length weekly pools against each other', () => {
-        const windows = [
-            {key: 'g-w', label: 'Gemini weekly', pool: 'gemini', used: 95, resetsAt: NOW + 10 * 3600000, minutes: 10080},
-            {key: '3p-w', label: 'Claude/GPT weekly', pool: '3p', used: 0, resetsAt: NOW + 10 * 3600000, minutes: 10080},
-        ];
-        assert.equal(spendOf(windows[1], windows, OPTS, NOW).left, 100);
-    });
-});
-
-describe('fixFor and usageColor', () => {
-    it('provides fixes for missing codexbar, Claude, Codex, and Antigravity', () => {
-        assert.equal(fixFor('claude', 'codexbar not found', p => p === 'brew').command, 'brew install steipete/tap/codexbar');
-        assert.equal(fixFor('claude', 'codexbar not found', () => false).command, null);
-        assert.equal(fixFor('claude', 'OAuth token expired', p => p === 'claude').command, 'claude auth login');
-        assert.equal(fixFor('codex', 'Missing auth.json', () => false).command, 'npx -y @openai/codex login');
-        assert.equal(fixFor('antigravity', 'Antigravity not detected', () => false).urlLabel, 'How to install agy');
-        assert.match(fixFor('antigravity', 'session expired', () => false).command, /agy/);
-    });
-
-    it('returns danger color at >= 90%', () => {
-        assert.equal(usageColor(90, '#10a37f'), DANGER_COLOR);
-        assert.equal(usageColor(50, '#10a37f'), '#10a37f');
-    });
+it('colors high usage amber and near-full usage red', () => {
+    assert.equal(usageColor(90, '#10a37f'), '#e01b24');
+    assert.equal(usageColor(70, '#10a37f'), '#e5a50a');
+    assert.equal(usageColor(50, '#10a37f'), '#10a37f');
 });
