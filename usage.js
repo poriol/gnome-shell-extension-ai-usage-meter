@@ -42,7 +42,9 @@ export function parseReport(stdout, stderr = '', processError = '') {
     return report;
 }
 
-function toWindow(key, label, raw, fallbackLabel = '') {
+const NORMAL_EXTRA_IDS = new Set(['antigravity-quota-summary-gemini-weekly']);
+
+function toWindow(key, label, raw, fallbackLabel = '', extra = false) {
     const minutes = typeof raw.windowMinutes === 'number' && Number.isFinite(raw.windowMinutes)
         ? raw.windowMinutes
         : null;
@@ -52,6 +54,7 @@ function toWindow(key, label, raw, fallbackLabel = '') {
         used: clamp(raw.usedPercent, 0, 100),
         resetsAt: Date.parse(raw.resetsAt),
         minutes,
+        extra,
         weekly: minutes === null &&
             (key.endsWith('-weekly') || /(^|\s)weekly(\s|$)/i.test(label ?? '')),
     };
@@ -102,13 +105,13 @@ export function windowsOf(report) {
 
     for (const [key, fallback] of [['primary', 'Session'], ['secondary', 'Weekly'], ['tertiary', 'Other']]) {
         if (typeof usage[key]?.usedPercent === 'number')
-            core.push(toWindow(key, labels[key], usage[key], fallback));
+            core.push(toWindow(key, labels[key], usage[key], fallback, key === 'tertiary'));
     }
 
     for (const extra of usage.extraRateWindows ?? []) {
         if (extra.usageKnown === false || typeof extra.window?.usedPercent !== 'number')
             continue;
-        const window = toWindow(extra.id, extraTitle(extra), extra.window);
+        const window = toWindow(extra.id, extraTitle(extra), extra.window, '', !NORMAL_EXTRA_IDS.has(extra.id));
         const twin = core.find(w => isSameQuota(w, window));
         if (twin) {
             core.splice(core.indexOf(twin), 1);
@@ -150,10 +153,13 @@ function isLaterReset(candidate, current) {
     return cFinite && candidate.resetsAt > current.resetsAt;
 }
 
-// If several weekly quotas are full, show the one that resets last.
+const isNormalWeekly = window =>
+    isWeekly(window) && !window.extra && window.key !== 'tertiary';
+
+// If several normal weekly quotas are full, show the one that resets last.
 export function exhaustedWindow(windows) {
     return windows
-        .filter(w => isWeekly(w) && w.used === 100)
+        .filter(w => isNormalWeekly(w) && w.used === 100)
         .reduce((a, b) => (!a || isLaterReset(b, a) ? b : a), null);
 }
 

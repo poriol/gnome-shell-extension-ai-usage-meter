@@ -232,6 +232,62 @@ describe('exhaustedWindow', () => {
         const windows = windowsOf({usage, rateWindowLabels: {secondary: 'Weekly'}});
         assert.equal(exhaustedWindow(windows), windows[0]);
     });
+
+    it('does not lock on tertiary or extra weekly limits (e.g. Antigravity Claude/GPT or model-specific)', () => {
+        const claudeWithFullSonnet = structuredClone(CLAUDE_REPORT);
+        claudeWithFullSonnet.usage.tertiary = {
+            windowMinutes: 10080,
+            resetsAt: '2026-11-28T23:00:00Z',
+            usedPercent: 100,
+        };
+        assert.equal(exhaustedWindow(windowsOf(claudeWithFullSonnet)), null);
+
+        const antigravity3pFull = {
+            provider: 'antigravity',
+            rateWindowLabels: {primary: 'Gemini Models', secondary: 'Claude and GPT'},
+            usage: {
+                updatedAt: '2026-12-01T08:32:17Z',
+                primary: {windowMinutes: 300, resetsAt: '2026-12-01T13:12:23Z', usedPercent: 7},
+                secondary: {windowMinutes: 10080, resetsAt: '2026-12-07T13:44:48Z', usedPercent: 100},
+                extraRateWindows: [
+                    {
+                        id: 'antigravity-quota-summary-gemini-5h',
+                        title: 'Gemini 5-hour',
+                        window: {windowMinutes: 300, resetsAt: '2026-12-01T13:12:23Z', usedPercent: 7},
+                    },
+                    {
+                        id: 'antigravity-quota-summary-gemini-weekly',
+                        title: 'Gemini weekly',
+                        window: {windowMinutes: 10080, resetsAt: '2026-12-08T08:12:23Z', usedPercent: 3},
+                    },
+                    {
+                        id: 'antigravity-quota-summary-3p-5h',
+                        title: 'Claude/GPT 5-hour',
+                        usageKnown: false,
+                        window: {windowMinutes: 300, usedPercent: 0},
+                    },
+                    {
+                        id: 'antigravity-quota-summary-3p-weekly',
+                        title: 'Claude/GPT weekly',
+                        window: {windowMinutes: 10080, resetsAt: '2026-12-07T13:44:48Z', usedPercent: 100},
+                    },
+                    {
+                        id: 'antigravity-quota-summary-gemini-argon-wtu-weekly',
+                        title: 'Gemini weekly',
+                        window: {windowMinutes: 10080, resetsAt: '2026-12-08T08:12:23Z', usedPercent: 100},
+                    },
+                ],
+            },
+        };
+        assert.equal(exhaustedWindow(windowsOf(antigravity3pFull)), null);
+    });
+
+    it('locks when Antigravity normal Gemini weekly is at 100%', () => {
+        const report = structuredClone(ANTIGRAVITY_REPORT);
+        report.usage.extraRateWindows[1].window.usedPercent = 100;
+        const win = exhaustedWindow(windowsOf(report));
+        assert.equal(win.label, 'Gemini weekly');
+    });
 });
 
 describe('durationText and resetText', () => {
